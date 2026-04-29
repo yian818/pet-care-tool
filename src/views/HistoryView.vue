@@ -31,6 +31,7 @@
             v-model="filter.startDate" 
             type="date" 
             class="form-control"
+            :max="filter.endDate || today"
           />
         </div>
         <div class="form-group">
@@ -40,6 +41,8 @@
             v-model="filter.endDate" 
             type="date" 
             class="form-control"
+            :min="filter.startDate"
+            :max="today"
           />
         </div>
         <div class="filter-actions">
@@ -47,6 +50,37 @@
           <button type="button" class="btn btn-secondary" @click="resetFilter">重置</button>
         </div>
       </form>
+      
+      <!-- 快速筛选 -->
+      <div class="quick-filters" v-if="pets.length > 0">
+        <span class="quick-filter-label">快速筛选：</span>
+        <button 
+          v-for="quickFilter in quickFilters" 
+          :key="quickFilter.value"
+          type="button" 
+          class="btn btn-sm"
+          :class="{'btn-primary': isQuickFilterActive(quickFilter.value), 'btn-secondary': !isQuickFilterActive(quickFilter.value)}"
+          @click="applyQuickFilter(quickFilter.value)"
+        >
+          {{ quickFilter.label }}
+        </button>
+      </div>
+    </div>
+    
+    <!-- 记录统计 -->
+    <div v-if="filteredCheckins.length > 0" class="stats-summary">
+      <p>共找到 <strong>{{ filteredCheckins.length }}</strong> 条记录</p>
+      <div class="type-stats">
+        <span v-if="feedCount > 0" class="type-stat feed">
+          喂食: {{ feedCount }}
+        </span>
+        <span v-if="bathCount > 0" class="type-stat bath">
+          洗澡: {{ bathCount }}
+        </span>
+        <span v-if="dewormCount > 0" class="type-stat deworm">
+          驱虫: {{ dewormCount }}
+        </span>
+      </div>
     </div>
     
     <!-- 历史记录列表 -->
@@ -70,21 +104,26 @@
     </div>
     <div v-else class="empty-state">
       <h3>暂无打卡记录</h3>
-      <p>请先<a @click="$router.push('/checkin')">打卡</a>或调整筛选条件。</p>
+      <p>请先<a @click="goToCheckin">打卡</a>或调整筛选条件。</p>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, reactive } from 'vue'
+import { ref, onMounted, reactive, computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { 
   getPets, 
   getCheckinsByFilter, 
   deleteCheckin 
 } from '../utils/storage'
+import { showSuccess, showError, showWarning } from '../utils/message'
+
+const router = useRouter()
 
 const pets = ref([])
 const filteredCheckins = ref([])
+const today = new Date().toISOString().split('T')[0]
 
 const filter = reactive({
   petId: '',
@@ -93,22 +132,63 @@ const filter = reactive({
   endDate: ''
 })
 
+// 快速筛选选项
+const quickFilters = [
+  { label: '今天', value: 'today' },
+  { label: '本周', value: 'week' },
+  { label: '本月', value: 'month' },
+  { label: '全部', value: 'all' }
+]
+
+const currentQuickFilter = ref('')
+
+// 计算各类打卡数量
+const feedCount = computed(() => {
+  return filteredCheckins.value.filter(c => c.type === 'feed').length
+})
+
+const bathCount = computed(() => {
+  return filteredCheckins.value.filter(c => c.type === 'bath').length
+})
+
+const dewormCount = computed(() => {
+  return filteredCheckins.value.filter(c => c.type === 'deworm').length
+})
+
 onMounted(() => {
   pets.value = getPets()
   loadCheckins()
 })
 
 function loadCheckins() {
-  filteredCheckins.value = getCheckinsByFilter({
-    petId: filter.petId,
-    type: filter.type,
-    startDate: filter.startDate,
-    endDate: filter.endDate
-  })
+  try {
+    filteredCheckins.value = getCheckinsByFilter({
+      petId: filter.petId,
+      type: filter.type,
+      startDate: filter.startDate,
+      endDate: filter.endDate
+    })
+  } catch (error) {
+    console.error('加载打卡记录失败:', error)
+    showError('加载打卡记录失败')
+    filteredCheckins.value = []
+  }
 }
 
 function applyFilter() {
+  // 验证日期范围
+  if (filter.startDate && filter.endDate) {
+    const start = new Date(filter.startDate)
+    const end = new Date(filter.endDate)
+    
+    if (start > end) {
+      showWarning('开始日期不能晚于结束日期')
+      return
+    }
+  }
+  
   loadCheckins()
+  currentQuickFilter.value = ''
 }
 
 function resetFilter() {
@@ -116,17 +196,77 @@ function resetFilter() {
   filter.type = ''
   filter.startDate = ''
   filter.endDate = ''
+  currentQuickFilter.value = ''
+  loadCheckins()
+}
+
+function isQuickFilterActive(value) {
+  return currentQuickFilter.value === value
+}
+
+function applyQuickFilter(value) {
+  const now = new Date()
+  currentQuickFilter.value = value
+  
+  // 重置其他筛选条件
+  filter.petId = ''
+  filter.type = ''
+  
+  switch (value) {
+    case 'today':
+      filter.startDate = today
+      filter.endDate = today
+      break
+    case 'week':
+      // 获取本周一的日期
+      const weekStart = new Date(now)
+      const dayOfWeek = weekStart.getDay()
+      const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
+      weekStart.setDate(now.getDate() + diffToMonday)
+      filter.startDate = weekStart.toISOString().split('T')[0]
+      filter.endDate = today
+      break
+    case 'month':
+      // 获取本月第一天
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
+      filter.startDate = monthStart.toISOString().split('T')[0]
+      filter.endDate = today
+      break
+    case 'all':
+    default:
+      filter.startDate = ''
+      filter.endDate = ''
+      break
+  }
+  
   loadCheckins()
 }
 
 function confirmDeleteCheckin(checkin) {
-  if (confirm(`确定要删除这条打卡记录吗？`)) {
-    deleteCheckin(checkin.id)
-    loadCheckins()
+  if (!checkin || !checkin.id) {
+    showError('无效的打卡记录')
+    return
+  }
+  
+  const petName = getPetName(checkin.petId)
+  const typeName = getCheckinTypeName(checkin.type)
+  const dateTime = formatDateTime(checkin.date, checkin.time)
+  
+  if (confirm(`确定要删除这条打卡记录吗？\n\n宠物: ${petName}\n类型: ${typeName}\n时间: ${dateTime}`)) {
+    const success = deleteCheckin(checkin.id)
+    if (success) {
+      showSuccess('打卡记录已删除')
+      loadCheckins()
+    }
   }
 }
 
+function goToCheckin() {
+  router.push('/checkin')
+}
+
 function getPetName(petId) {
+  if (!petId) return '未知宠物'
   const pet = pets.value.find(p => p.id === petId)
   return pet ? pet.name : '未知宠物'
 }
@@ -143,18 +283,24 @@ function getCheckinTypeName(type) {
 function formatDateTime(date, time) {
   if (!date) return ''
   
-  const dateObj = new Date(date)
-  const formattedDate = dateObj.toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  })
-  
-  if (time) {
-    return `${formattedDate} ${time}`
+  try {
+    const dateObj = new Date(date + 'T00:00:00')
+    const formattedDate = dateObj.toLocaleDateString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short'
+    })
+    
+    if (time) {
+      return `${formattedDate} ${time}`
+    }
+    
+    return formattedDate
+  } catch (error) {
+    console.error('格式化日期失败:', error)
+    return date + (time ? ' ' + time : '')
   }
-  
-  return formattedDate
 }
 </script>
 
@@ -176,6 +322,84 @@ function formatDateTime(date, time) {
   border: 1px solid #ddd;
   border-radius: 8px;
   font-size: 16px;
+  transition: border-color 0.3s;
+}
+
+.form-control:focus {
+  outline: none;
+  border-color: #4caf50;
+  box-shadow: 0 0 0 2px rgba(76, 175, 80, 0.1);
+}
+
+.quick-filters {
+  margin-top: 15px;
+  padding-top: 15px;
+  border-top: 1px solid #eee;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.quick-filter-label {
+  font-size: 14px;
+  color: #666;
+  margin-right: 5px;
+}
+
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 14px;
+  border-radius: 6px;
+}
+
+.stats-summary {
+  background-color: white;
+  border-radius: 8px;
+  padding: 15px;
+  margin-bottom: 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.stats-summary p {
+  margin: 0;
+  font-size: 14px;
+  color: #666;
+}
+
+.stats-summary strong {
+  color: #4caf50;
+  font-size: 16px;
+}
+
+.type-stats {
+  display: flex;
+  gap: 15px;
+}
+
+.type-stat {
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 4px;
+}
+
+.type-stat.feed {
+  background-color: #fff3e0;
+  color: #e65100;
+}
+
+.type-stat.bath {
+  background-color: #e3f2fd;
+  color: #1565c0;
+}
+
+.type-stat.deworm {
+  background-color: #f3e5f5;
+  color: #7b1fa2;
 }
 
 .history-list {
@@ -191,6 +415,12 @@ function formatDateTime(date, time) {
   margin-bottom: 15px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
   border-left: 4px solid #4caf50;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.history-item:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.15);
 }
 
 .history-item.feed {
@@ -248,26 +478,41 @@ function formatDateTime(date, time) {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid #eee;
+  line-height: 1.5;
 }
 
 .history-actions {
   margin-top: 15px;
   padding-top: 15px;
   border-top: 1px solid #eee;
-}
-
-.btn-sm {
-  padding: 6px 12px;
-  font-size: 14px;
+  display: flex;
+  justify-content: flex-end;
 }
 
 .empty-state a {
   color: #4caf50;
   cursor: pointer;
   text-decoration: underline;
+  font-weight: 500;
 }
 
 .empty-state a:hover {
   color: #45a049;
+}
+
+@media (max-width: 600px) {
+  .stats-summary {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  
+  .type-stats {
+    flex-wrap: wrap;
+  }
+  
+  .quick-filters {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 </style>
