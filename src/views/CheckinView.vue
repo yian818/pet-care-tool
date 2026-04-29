@@ -158,6 +158,55 @@
         </form>
       </div>
     </div>
+    
+    <!-- 重复打卡确认模态框 -->
+    <div v-if="showConfirmModal" class="modal-overlay" @click.self="closeConfirmModal">
+      <div class="modal confirm-modal">
+        <div class="modal-header confirm-header">
+          <h2>
+            <span class="confirm-icon">⚠️</span>
+            发现重复打卡
+          </h2>
+        </div>
+        
+        <div class="confirm-content">
+          <div class="confirm-info">
+            <p class="confirm-pet">宠物: <strong>{{ currentPetName }}</strong></p>
+            <p class="confirm-type">类型: <strong>{{ getCheckinTypeNameLocal(pendingCheckin.type) }}</strong></p>
+            <p class="confirm-date">日期: <strong>{{ formatDateLocal(pendingCheckin.date) }}</strong></p>
+          </div>
+          
+          <div class="confirm-warning">
+            <p>您今天已经为这只宠物进行过相同类型的打卡了！</p>
+            <p v-if="hasDuplicate && duplicateCheckins.length > 0" class="duplicate-info">
+              已存在的打卡记录:
+            </p>
+            <div v-if="hasDuplicate && duplicateCheckins.length > 0" class="duplicate-list">
+              <div v-for="(checkin, index) in duplicateCheckins" :key="checkin.id" class="duplicate-item">
+                <span class="duplicate-time">{{ checkin.time }}</span>
+                <span v-if="checkin.note" class="duplicate-note">{{ checkin.note }}</span>
+              </div>
+            </div>
+          </div>
+          
+          <div class="confirm-question">
+            <p>您确定要继续打卡吗？这将创建新的记录。</p>
+          </div>
+        </div>
+        
+        <div class="modal-actions confirm-actions">
+          <button type="button" class="btn btn-secondary" @click="closeConfirmModal">
+            取消打卡
+          </button>
+          <button type="button" class="btn btn-secondary" @click="editCheckinTime">
+            修改时间
+          </button>
+          <button type="button" class="btn btn-primary" @click="proceedWithCheckin">
+            继续打卡
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -167,17 +216,28 @@ import { useRouter } from 'vue-router'
 import { 
   getPets, 
   addCheckin, 
-  getPetLastCheckin 
+  getPetLastCheckin,
+  hasDuplicateCheckin,
+  getCheckinsByPetTypeDate
 } from '../utils/storage'
-import { showSuccess, showError, showWarning } from '../utils/message'
+import { showSuccess, showError, showWarning, showInfo } from '../utils/message'
 
 const router = useRouter()
 
 const pets = ref([])
 const selectedPetId = ref('')
 const showCheckinModal = ref(false)
+const showConfirmModal = ref(false)
 const isSubmitting = ref(false)
 const today = new Date().toISOString().split('T')[0]
+
+// 待确认的打卡数据
+const pendingCheckin = reactive({
+  type: '',
+  date: '',
+  time: '',
+  note: ''
+})
 
 const checkinForm = reactive({
   type: '',
@@ -209,6 +269,49 @@ const lastDewormCheckin = computed(() => {
   return getPetLastCheckin(selectedPetId.value, 'deworm')
 })
 
+// 获取待确认打卡的重复记录
+const duplicateCheckins = computed(() => {
+  if (!pendingCheckin.type || !pendingCheckin.date || !selectedPetId.value) {
+    return []
+  }
+  return getCheckinsByPetTypeDate(
+    selectedPetId.value,
+    pendingCheckin.type,
+    pendingCheckin.date
+  )
+})
+
+// 检查是否有重复打卡
+const hasDuplicate = computed(() => {
+  return duplicateCheckins.value.length > 0
+})
+
+// 获取打卡类型名称
+function getCheckinTypeNameLocal(type) {
+  const typeMap = {
+    feed: '喂食',
+    bath: '洗澡',
+    deworm: '驱虫'
+  }
+  return typeMap[type] || type
+}
+
+// 格式化日期
+function formatDateLocal(dateString) {
+  if (!dateString) return ''
+  try {
+    const date = new Date(dateString + 'T00:00:00')
+    return date.toLocaleDateString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short'
+    })
+  } catch (error) {
+    return dateString
+  }
+}
+
 onMounted(() => {
   loadPets()
 })
@@ -228,6 +331,9 @@ function onPetChange() {
   if (showCheckinModal.value) {
     closeCheckinModal()
   }
+  if (showConfirmModal.value) {
+    closeConfirmModal()
+  }
 }
 
 function goToPets() {
@@ -241,11 +347,31 @@ function openCheckinModal(type) {
   }
   
   const now = new Date()
-  checkinForm.type = type
-  checkinForm.date = now.toISOString().split('T')[0]
-  checkinForm.time = now.toTimeString().slice(0, 5)
-  checkinForm.note = ''
-  showCheckinModal.value = true
+  const currentDate = now.toISOString().split('T')[0]
+  const currentTime = now.toTimeString().slice(0, 5)
+  
+  // 检查是否有重复打卡
+  const isDuplicate = hasDuplicateCheckin(
+    selectedPetId.value,
+    type,
+    currentDate
+  )
+  
+  if (isDuplicate) {
+    // 有重复打卡，显示确认对话框
+    pendingCheckin.type = type
+    pendingCheckin.date = currentDate
+    pendingCheckin.time = currentTime
+    pendingCheckin.note = ''
+    showConfirmModal.value = true
+  } else {
+    // 没有重复，直接显示打卡对话框
+    checkinForm.type = type
+    checkinForm.date = currentDate
+    checkinForm.time = currentTime
+    checkinForm.note = ''
+    showCheckinModal.value = true
+  }
 }
 
 function closeCheckinModal() {
@@ -256,6 +382,37 @@ function closeCheckinModal() {
   checkinForm.date = ''
   checkinForm.time = ''
   checkinForm.note = ''
+}
+
+function closeConfirmModal() {
+  showConfirmModal.value = false
+  // 重置待确认数据
+  pendingCheckin.type = ''
+  pendingCheckin.date = ''
+  pendingCheckin.time = ''
+  pendingCheckin.note = ''
+}
+
+function proceedWithCheckin() {
+  // 用户确认要继续打卡，直接使用待确认的数据提交
+  checkinForm.type = pendingCheckin.type
+  checkinForm.date = pendingCheckin.date
+  checkinForm.time = pendingCheckin.time
+  checkinForm.note = pendingCheckin.note
+  
+  closeConfirmModal()
+  showCheckinModal.value = true
+}
+
+function editCheckinTime() {
+  // 用户想修改打卡时间，关闭确认对话框，打开打卡对话框
+  checkinForm.type = pendingCheckin.type
+  checkinForm.date = pendingCheckin.date
+  checkinForm.time = pendingCheckin.time
+  checkinForm.note = pendingCheckin.note
+  
+  closeConfirmModal()
+  showCheckinModal.value = true
 }
 
 async function submitCheckin() {
@@ -779,6 +936,157 @@ function formatDate(dateString) {
   
   .modal-actions .btn {
     width: 100%;
+  }
+}
+
+/* 确认对话框样式 */
+.confirm-modal {
+  max-width: 480px;
+  border-left: 4px solid #ff9800;
+}
+
+.confirm-header {
+  border-bottom: 1px solid #ffe0b2;
+  padding-bottom: 16px;
+  margin-bottom: 20px;
+}
+
+.confirm-icon {
+  color: #ff9800;
+  font-size: 28px;
+}
+
+.confirm-content {
+  background-color: #fff8e1;
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 20px;
+}
+
+.confirm-info {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #ffe0b2;
+}
+
+.confirm-info p {
+  margin: 0;
+  font-size: 14px;
+  color: #5d4037;
+}
+
+.confirm-info strong {
+  color: #e65100;
+}
+
+.confirm-warning {
+  margin-bottom: 16px;
+}
+
+.confirm-warning p {
+  margin: 0 0 8px 0;
+  font-size: 14px;
+  color: #bf360c;
+  line-height: 1.5;
+}
+
+.duplicate-info {
+  font-weight: bold;
+  margin-top: 12px;
+}
+
+.duplicate-list {
+  background-color: white;
+  border-radius: 6px;
+  padding: 12px;
+  margin-top: 8px;
+  border: 1px solid #ffe0b2;
+}
+
+.duplicate-item {
+  display: flex;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid #f5f5f5;
+}
+
+.duplicate-item:last-child {
+  border-bottom: none;
+}
+
+.duplicate-time {
+  font-weight: bold;
+  color: #ff9800;
+  min-width: 50px;
+}
+
+.duplicate-note {
+  color: #666;
+  font-size: 13px;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.confirm-question {
+  padding-top: 12px;
+  border-top: 1px solid #ffe0b2;
+}
+
+.confirm-question p {
+  margin: 0;
+  font-size: 14px;
+  color: #5d4037;
+  font-weight: 500;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.confirm-actions .btn {
+  flex: 1;
+  min-width: auto;
+}
+
+.confirm-actions .btn-primary {
+  background-color: #ff9800;
+}
+
+.confirm-actions .btn-primary:hover {
+  background-color: #f57c00;
+}
+
+/* 响应式确认对话框 */
+@media (max-width: 480px) {
+  .confirm-info {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  
+  .confirm-actions {
+    flex-direction: column-reverse;
+  }
+  
+  .confirm-actions .btn {
+    width: 100%;
+  }
+  
+  .duplicate-item {
+    flex-direction: column;
+    gap: 4px;
+  }
+  
+  .duplicate-note {
+    white-space: normal;
+    word-break: break-all;
   }
 }
 </style>

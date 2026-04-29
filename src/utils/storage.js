@@ -335,6 +335,37 @@ export function getCheckinsByDate(date) {
   return checkins.filter(checkin => checkin.date === date)
 }
 
+// 获取同一天同一宠物同一类型的打卡记录
+export function getCheckinsByPetTypeDate(petId, type, date) {
+  if (!petId || typeof petId !== 'string') {
+    console.warn('getCheckinsByPetTypeDate: 无效的宠物ID')
+    return []
+  }
+  
+  if (!type || typeof type !== 'string') {
+    console.warn('getCheckinsByPetTypeDate: 无效的打卡类型')
+    return []
+  }
+  
+  if (!date || typeof date !== 'string') {
+    console.warn('getCheckinsByPetTypeDate: 无效的日期')
+    return []
+  }
+  
+  const checkins = getCheckins()
+  return checkins.filter(checkin => 
+    checkin.petId === petId && 
+    checkin.type === type && 
+    checkin.date === date
+  )
+}
+
+// 检查是否存在同一天同一宠物同一类型的打卡记录
+export function hasDuplicateCheckin(petId, type, date) {
+  const duplicates = getCheckinsByPetTypeDate(petId, type, date)
+  return duplicates.length > 0
+}
+
 // 验证日期范围
 function validateDateRange(startDate, endDate) {
   const errors = []
@@ -678,6 +709,8 @@ export default {
   getCheckinsByPetId,
   getCheckinsByType,
   getCheckinsByDate,
+  getCheckinsByPetTypeDate,
+  hasDuplicateCheckin,
   getCheckinsByFilter,
   addCheckin,
   updateCheckin,
